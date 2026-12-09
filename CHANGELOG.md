@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Changed
+
+- Clarified which design invariants the host tests cover and which also require board evidence.
+
 ### Removed
 
 - Station light control (GPIO2 PWM, `light` console command, `light=` INFO field, `light_pwm` visit
