@@ -263,8 +263,12 @@ in the Wi-Fi driver's own storage (`WiFi.persistent(false)`).
 
 ## 6. Design invariants
 
-These are the properties the host tests protect. A change that breaks one of them is a bug even
-if the board still runs.
+A change that breaks one of these properties is a bug even if the board still runs.
+The [host tests](../firmware/station/test/) cover timer wrap, visit ID formatting,
+unsynced timestamps, identification, HTTP outcome classification, backoff and queue
+ordering. Preserving files across SD and network failures and keeping visit IDs unique
+across board resets also depend on the hardware code. See [bench testing](bench-testing.md)
+for the checks available on a board.
 
 1. `millis()` wraps after 49.7 days on a mains-powered device: every interval comparison uses
    unsigned subtraction (`now - start >= d`), in the visit machine and in the tag table window.
