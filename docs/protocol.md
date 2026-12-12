@@ -180,5 +180,7 @@ server must not expose it.
   `unknown` visits and unmapped tags go to a review queue where a person assigns or discards
   them. Keep a tag-to-animal mapping with validity dates, because a tag can move to another
   animal later.
+- To hand the data to camera-trap tools, use the Camtrap DP mapping and exporter in
+  [camtrap-dp.md](camtrap-dp.md).
 - Keep the `candidates` arrays. They are the data you need to tune `threshold_dbm` and
   `margin_db` for your box.
