@@ -25,8 +25,8 @@ License: MIT.
   - `src/hw/`: hardware code (BLE, camera, SD, Wi-Fi, PIR, uploader, console).
 - `firmware/blescan/`, `firmware/camtest/`, `firmware/sdhealth/`: bench sketches.
 - `tools/`: host Python tools (stdlib plus pyserial): `mock_server.py` (the upload server for
-  tests), `provision.py`, `serial_run.py`. Run them with `python -I` so no sibling module is
-  imported by accident.
+  tests), `provision.py`, `serial_run.py`, `export_camtrap_dp.py` (Camtrap DP export,
+  `docs/camtrap-dp.md`). Run them with `python -I` so no sibling module is imported by accident.
 - `hardware/case/`: the v1 case test bed. `cad/` holds the parametric Blender scripts (`params.py` is
   host-tested); `stl/` and `station-case.blend` are generated, never edited by hand.
 - `docs/`: design, protocol and bench documents.
@@ -37,7 +37,7 @@ Run all four before a pull request; CI runs the same.
 
 ```sh
 bash firmware/station/test/run.sh
-(cd tools && python3 -m unittest test_mock_server)
+(cd tools && python3 -m unittest test_mock_server test_export_camtrap_dp)
 arduino-cli compile --profile xiao_esp32s3 firmware/station
 python3 -m unittest discover -s hardware/case/cad -p 'test_*.py'
 ```

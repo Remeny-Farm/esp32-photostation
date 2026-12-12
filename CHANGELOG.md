@@ -18,6 +18,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Camtrap DP 1.0.2 mapping (`docs/camtrap-dp.md`) and exporter `tools/export_camtrap_dp.py` with tests.
 - Mechanical reference dimensions for the case (`hardware/case/ref/DIMENSIONS.md`).
 - The v1 case test bed in `hardware/case/`: parametric Blender model, printable STLs, assembly checks
   and a slicer check.

@@ -16,7 +16,7 @@ Run all four; CI runs the same.
 
 ```sh
 bash firmware/station/test/run.sh
-(cd tools && python3 -m unittest test_mock_server)
+(cd tools && python3 -m unittest test_mock_server test_export_camtrap_dp)
 arduino-cli compile --profile xiao_esp32s3 firmware/station
 python3 -m unittest discover -s hardware/case/cad -p 'test_*.py'
 ```
