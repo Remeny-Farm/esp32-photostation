@@ -160,8 +160,8 @@ class ExportTest(unittest.TestCase):
 
     def test_tag_validity_window(self):
         cfg = config(tags=[
-            {"mac": MAC1, "individualID": "cat-old", "validTo": "2026-11-02T00:00:00Z"},
-            {"mac": MAC1, "individualID": "cat-new", "validFrom": "2026-11-02T00:00:00Z"},
+            {"mac": MAC1, "individualID": "cat-old", "scientificName": "Felis catus", "validTo": "2026-11-02T00:00:00Z"},
+            {"mac": MAC1, "individualID": "cat-new", "scientificName": "Felis catus", "validFrom": "2026-11-02T00:00:00Z"},
         ])
         self.add(visit("ps-01-20261103T101500Z-0042"))
         out, _, _ = self.run_export(cfg)
@@ -230,6 +230,34 @@ class ExportTest(unittest.TestCase):
             with open(os.path.join(a, name), "rb") as fa, open(os.path.join(b, name), "rb") as fb:
                 self.assertEqual(fa.read(), fb.read(), name)
 
+    def test_odd_photo_entries_are_reported_not_fatal(self):
+        rec = visit("ps-01-20261103T101500Z-0042", photos=[
+            {"n": 1, "captured_at": None}, {"n": 1, "captured_at": "2026-11-03T10:15:02Z"},
+            {"n": 6, "captured_at": "2026-11-03T10:15:03Z"}, "junk",
+            {"n": 2, "captured_at": "2026-11-03T10:15:09+00:00"}])
+        self.add(rec, jpgs=(1, 2))
+        out, counts, report = self.run_export()
+        self.assertEqual(counts["media"], 1)  # photo 1: first entry has a null time and wins
+        reasons = dict(report)
+        self.assertTrue(any("listed twice" in why for what, why in report
+                            if what == "ps-01-20261103T101500Z-0042/1"))
+        self.assertIn("1 to 5", reasons["ps-01-20261103T101500Z-0042/photos[2]"])
+        self.assertIn("1 to 5", reasons["ps-01-20261103T101500Z-0042/photos[3]"])
+
+    def test_nothing_matching_lists_the_skips(self):
+        self.add(visit("ps-01-B3-0008", started=None, ended=None,
+                       photos=[{"n": 1, "captured_at": None}]))
+        cfg_path = os.path.join(self.root, "cfg.json")
+        with open(cfg_path, "w") as f:
+            json.dump({k: v for k, v in config().items() if not k.startswith("_")}, f)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code = ex.main(["--store", self.store, "--config", cfg_path,
+                            "--out", os.path.join(self.root, "none")])
+        self.assertEqual(code, 2)
+        self.assertIn("skipped ps-01-B3-0008", err.getvalue())
+        self.assertIn("nothing to export", err.getvalue())
+
     def test_output_directory_must_be_empty(self):
         self.add(visit("ps-01-20261103T101500Z-0042"))
         out, _, _ = self.run_export()
@@ -247,6 +275,9 @@ class ExportTest(unittest.TestCase):
             lambda c: c["deployments"][0].update(deploymentEnd="2026-10-01T00:00:00Z"),
             lambda c: c["deployments"].append(dict(c["deployments"][0])),
             lambda c: c["tags"][0].update(mac="aa:bb"),
+            lambda c: c["tags"][0].pop("scientificName"),
+            lambda c: c["tags"][0].update(validFrom="2026-11-02T00:00:00Z", validTo="2026-11-01T00:00:00Z"),
+            lambda c: c["package"].update(licenses=None),
         ):
             cfg = json.loads(json.dumps({k: v for k, v in bad.items() if not k.startswith("_")}))
             mutate(cfg)

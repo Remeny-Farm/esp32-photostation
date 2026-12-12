@@ -16,7 +16,7 @@ package, so the data loads into TRAPPER, GBIF tools, camtrapR and similar softwa
 - `--created`: package creation time. It defaults to now; fix it to get a byte-identical repeat export.
 
 Run it as `python -I tools/export_camtrap_dp.py --store ... --config ... --out ...`. It needs only the
-Python standard library.
+Python standard library (3.9 or newer).
 
 ## Config file
 
@@ -53,7 +53,8 @@ Python standard library.
   `latitude`, `longitude`, `deploymentStart` and `deploymentEnd` are required, and times need a zone.
   Optional keys `locationID`, `locationName`, `coordinateUncertainty`, `setupBy`, `cameraModel`,
   `cameraHeight`, `cameraTilt`, `cameraHeading` and `deploymentComments` pass through.
-- `tags`: the tag-to-animal mapping. `validFrom` and `validTo` are optional; a tag can move to another
+- `tags`: the tag-to-animal mapping. `mac`, `individualID` and `scientificName` are required (Camtrap DP
+  wants a scientific name on an animal observation). `validFrom` and `validTo` are optional; a tag can move to another
   animal ([protocol.md, server-side advice](protocol.md#server-side-advice)).
 
 The exporter stops with exit code 2 and a message on an invalid config.
@@ -103,6 +104,9 @@ prints one `skipped <what>: <reason>` line per record on stderr and exits 0:
 | no deployment for the station at the visit's first real time | whole visit skipped |
 | `captured_at` is `null`, or the JPEG is not in the store | that photo has no `media` row |
 | `started_at` or `ended_at` is `null`, or the end is before the start | no `observations` row; the photos with a real time still get `media` rows |
+
+A `visit.json` that lists a photo twice, or with an `n` outside 1 to 5, is reported per photo; the first
+entry for an `n` wins.
 
 A visit whose clock synced in the middle is the typical mixed case: `started_at` is `null`, so it has
 media but no observation. If nothing at all matches a deployment, the exporter fails with exit code 2

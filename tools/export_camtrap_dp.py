@@ -53,7 +53,9 @@ MAC_RE = re.compile(r"^([0-9A-F]{2}:){5}[0-9A-F]{2}$")
 
 
 class ConfigError(Exception):
-    pass
+    def __init__(self, message, report=()):
+        super().__init__(message)
+        self.report = list(report)  # skipped records collected before the failure
 
 
 def parse_time(value, what):
@@ -63,7 +65,8 @@ def parse_time(value, what):
     if not isinstance(value, str):
         raise ValueError("%s is not a string" % what)
     try:
-        t = datetime.datetime.fromisoformat(value)
+        # fromisoformat accepts a trailing Z only from Python 3.11; the tools support 3.9.
+        t = datetime.datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
     except ValueError:
         raise ValueError("%s is not ISO-8601: %r" % (what, value)) from None
     if t.tzinfo is None:
@@ -103,7 +106,7 @@ def validate_config(cfg):
         "opportunistic"), "config.package.project.samplingDesign is missing or not a Camtrap DP value")
     _need(isinstance(project.get("individualAnimals"), bool),
           "config.package.project.individualAnimals must be true or false")
-    scopes = {l.get("scope") for l in pkg.get("licenses", []) if isinstance(l, dict)}
+    scopes = {l.get("scope") for l in (pkg.get("licenses") or []) if isinstance(l, dict)}
     _need({"data", "media"} <= scopes, "config.package.licenses needs one license each for scope data and media")
 
     deployments = cfg.get("deployments")
@@ -140,11 +143,16 @@ def validate_config(cfg):
         _need(isinstance(t.get("mac"), str) and MAC_RE.match(t["mac"]),
               where + ".mac must be an uppercase colon-separated address")
         _need(isinstance(t.get("individualID"), str) and t["individualID"], where + ".individualID is required")
+        # Camtrap DP wants a scientific name on an animal observation, so a tag must give one.
+        _need(isinstance(t.get("scientificName"), str) and t["scientificName"],
+              where + ".scientificName is required")
         try:
-            tag_times.append((parse_time(t.get("validFrom"), where + ".validFrom"),
-                              parse_time(t.get("validTo"), where + ".validTo")))
+            frm = parse_time(t.get("validFrom"), where + ".validFrom")
+            to = parse_time(t.get("validTo"), where + ".validTo")
         except ValueError as e:
             raise ConfigError(str(e)) from None
+        _need(frm is None or to is None or frm <= to, where + ": validTo is before validFrom")
+        tag_times.append((frm, to))
     cfg["_tag_times"] = tag_times
     return cfg
 
@@ -202,14 +210,18 @@ def build_rows(cfg, store, report):
     for visit_id, rec, vdir in read_visits(store, report):
         started = _time_or_none(rec.get("started_at"), "started_at")
         ended = _time_or_none(rec.get("ended_at"), "ended_at")
-        photos = []
-        for p in rec["photos"]:
+        photos = {}
+        for i, p in enumerate(rec["photos"]):
             n = p.get("n") if isinstance(p, dict) else None
-            if isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= 5:
-                photos.append((n, _time_or_none(p.get("captured_at"), "captured_at")))
+            if not (isinstance(n, int) and not isinstance(n, bool) and 1 <= n <= 5):
+                report.append(("%s/photos[%d]" % (visit_id, i), "photo skipped: n is not an integer from 1 to 5"))
+            elif n in photos:
+                report.append(("%s/%d" % (visit_id, n), "photo skipped: n is listed twice"))
+            else:
+                photos[n] = _time_or_none(p.get("captured_at"), "captured_at")
         # The deployment is looked up by the first real time the visit has; with none, the
         # exporter cannot tell which deployment the visit belongs to and does not guess.
-        ref = next((t for t in [started, ended] + [c for _, c in photos] if t is not None), None)
+        ref = next((t for t in [started, ended] + list(photos.values()) if t is not None), None)
         station = rec.get("station_id")
         if ref is None:
             report.append((visit_id, "no usable timestamp, so the deployment cannot be chosen"))
@@ -221,9 +233,9 @@ def build_rows(cfg, store, report):
         dep_id = dep["deploymentID"]
         used[dep_id] = dep
 
-        for n, captured in sorted(photos):
+        for n, captured in sorted(photos.items()):
             if captured is None:
-                report.append(("%s/%d" % (visit_id, n), "photo skipped: captured_at is null"))
+                report.append(("%s/%d" % (visit_id, n), "photo skipped: captured_at is null or not a zoned ISO-8601 time"))
                 continue
             src = os.path.join(vdir, "%d.jpg" % n)
             if not os.path.exists(src):
@@ -271,7 +283,7 @@ def observation_row(cfg, rec, visit_id, dep_id, started, ended):
             row.update({
                 "observationType": "animal",
                 "individualID": tag["individualID"],
-                "scientificName": tag.get("scientificName", ""),
+                "scientificName": tag["scientificName"],
                 "classificationMethod": "machine",
                 "classifiedBy": GENERATOR,
             })
@@ -343,7 +355,7 @@ def export(store, cfg, out, created=None):
     report = []
     media, observations, used = build_rows(cfg, store, report)
     if not used:
-        raise ConfigError("nothing to export: no visit matched a deployment")
+        raise ConfigError("nothing to export: no visit matched a deployment", report)
     if os.path.exists(out) and os.listdir(out):
         raise ConfigError("output directory %s is not empty" % out)
     os.makedirs(out, exist_ok=True)
@@ -379,7 +391,9 @@ def main(argv=None):
         if not os.path.isdir(args.store):
             raise ConfigError("store %s is not a directory" % args.store)
         counts, report = export(args.store, cfg, args.out, created)
-    except (ConfigError, ValueError) as e:
+    except (ConfigError, ValueError, OSError) as e:
+        for what, why in getattr(e, "report", ()):
+            print("skipped %s: %s" % (what, why), file=sys.stderr)
         print("error: %s" % e, file=sys.stderr)
         return 2
     for what, why in report:
