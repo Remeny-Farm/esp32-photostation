@@ -143,6 +143,28 @@ class ExportTest(unittest.TestCase):
         self.assertEqual(pkg["temporal"], {"start": "2026-11-01", "end": "2026-11-30"})
         self.assertEqual(pkg["taxonomic"], [{"scientificName": "Felis catus"}])
 
+    def test_all_configured_deployments_are_exported(self):
+        cfg = config()
+        cfg["deployments"].append({
+            "deploymentID": "ps-02-2026-12", "station_id": "ps-02",
+            "latitude": 48.5, "longitude": 20.0,
+            "deploymentStart": "2026-12-01T00:00:00Z", "deploymentEnd": "2026-12-31T23:59:59Z",
+        })
+        ex.validate_config(cfg)
+        self.add(visit("ps-01-20261103T101500Z-0042"))
+
+        out, counts, _ = self.run_export(cfg)
+
+        self.assertEqual(counts["deployments"], 2)
+        self.assertEqual(
+            [row["deploymentID"] for row in read_csv(os.path.join(out, "deployments.csv"))],
+            ["ps-01-2026-11", "ps-02-2026-12"],
+        )
+        with open(os.path.join(out, "datapackage.json"), encoding="utf-8") as f:
+            pkg = json.load(f)
+        self.assertEqual(pkg["spatial"]["type"], "Polygon")
+        self.assertEqual(pkg["temporal"], {"start": "2026-11-01", "end": "2026-12-31"})
+
     def test_unknown_decision_and_unmapped_tag_stay_unclassified(self):
         self.add(visit("ps-01-20261103T101500Z-0001", decision="unknown"))
         self.add(visit("ps-01-20261103T111500Z-0002", mac=MAC2,
@@ -160,13 +182,56 @@ class ExportTest(unittest.TestCase):
 
     def test_tag_validity_window(self):
         cfg = config(tags=[
-            {"mac": MAC1, "individualID": "cat-old", "scientificName": "Felis catus", "validTo": "2026-11-02T00:00:00Z"},
+            {"mac": MAC1, "individualID": "cat-old", "scientificName": "Felis catus",
+             "validTo": "2026-11-01T23:59:59Z"},
             {"mac": MAC1, "individualID": "cat-new", "scientificName": "Felis catus", "validFrom": "2026-11-02T00:00:00Z"},
         ])
         self.add(visit("ps-01-20261103T101500Z-0042"))
         out, _, _ = self.run_export(cfg)
         obs = read_csv(os.path.join(out, "observations.csv"))[0]
         self.assertEqual(obs["individualID"], "cat-new")
+
+    def test_overlapping_deployment_windows_are_rejected_at_inclusive_boundary(self):
+        cfg = config()
+        cfg["deployments"].append({
+            "deploymentID": "ps-01-2026-12", "station_id": "ps-01",
+            "latitude": 47.5, "longitude": 19.04,
+            "deploymentStart": "2026-11-30T23:59:59Z", "deploymentEnd": "2026-12-31T23:59:59Z",
+        })
+
+        with self.assertRaises(ex.ConfigError):
+            ex.validate_config(cfg)
+
+    def test_deployment_pass_through_accepts_schema_boundaries(self):
+        cfg = config()
+        cfg["deployments"][0].update({
+            "coordinateUncertainty": 1,
+            "cameraHeight": 0,
+            "cameraTilt": -90,
+            "cameraHeading": 360,
+        })
+
+        ex.validate_config(cfg)
+
+    def test_overlapping_tag_windows_are_rejected_including_open_ended_windows(self):
+        cfg = config()
+        cfg["tags"] = [
+            {"mac": MAC1, "individualID": "cat-old", "scientificName": "Felis catus",
+             "validTo": "2026-11-02T00:00:00Z"},
+            {"mac": MAC1, "individualID": "cat-new", "scientificName": "Felis catus",
+             "validFrom": "2026-11-02T00:00:00Z"},
+        ]
+
+        with self.assertRaises(ex.ConfigError):
+            ex.validate_config(cfg)
+
+        cfg["tags"] = [
+            {"mac": MAC1, "individualID": "cat-open", "scientificName": "Felis catus"},
+            {"mac": MAC1, "individualID": "cat-later", "scientificName": "Felis catus",
+             "validFrom": "2026-11-02T00:00:00Z"},
+        ]
+        with self.assertRaises(ex.ConfigError):
+            ex.validate_config(cfg)
 
     def test_missing_deployment_is_skipped_and_reported(self):
         self.add(visit("ps-01-20261203T101500Z-0001", started="2026-12-03T10:15:00Z",
@@ -269,8 +334,16 @@ class ExportTest(unittest.TestCase):
         for mutate in (
             lambda c: c["package"].pop("contributors"),
             lambda c: c["package"]["licenses"].pop(),
+            lambda c: c["package"].update(licenses=5),
+            lambda c: c["package"]["licenses"][0].update(scope=[]),
+            lambda c: c["package"].update(contributors=[5]),
             lambda c: c["deployments"][0].pop("latitude"),
             lambda c: c["deployments"][0].update(latitude=91),
+            lambda c: c["deployments"][0].update(deploymentID=[]),
+            lambda c: c["deployments"][0].update(cameraTilt=91),
+            lambda c: c["deployments"][0].update(cameraHeading=True),
+            lambda c: c["deployments"][0].update(cameraHeight=-1),
+            lambda c: c["deployments"][0].update(coordinateUncertainty=0),
             lambda c: c["deployments"][0].update(deploymentStart="2026-11-01T00:00:00"),
             lambda c: c["deployments"][0].update(deploymentEnd="2026-10-01T00:00:00Z"),
             lambda c: c["deployments"].append(dict(c["deployments"][0])),
@@ -283,6 +356,22 @@ class ExportTest(unittest.TestCase):
             mutate(cfg)
             with self.assertRaises(ex.ConfigError):
                 ex.validate_config(cfg)
+
+    def test_cli_returns_exit_two_for_wrong_config_types_without_traceback(self):
+        cfg = config()
+        cfg["package"]["licenses"] = 5
+        cfg_path = os.path.join(self.root, "bad-cfg.json")
+        with open(cfg_path, "w") as f:
+            json.dump({k: v for k, v in cfg.items() if not k.startswith("_")}, f)
+        err = io.StringIO()
+
+        with redirect_stderr(err):
+            code = ex.main(["--store", self.store, "--config", cfg_path,
+                            "--out", os.path.join(self.root, "bad")])
+
+        self.assertEqual(code, 2)
+        self.assertIn("config.package.licenses must be a list", err.getvalue())
+        self.assertNotIn("Traceback", err.getvalue())
 
     def test_cli_reports_skips_and_exit_code(self):
         self.add(visit("ps-01-20261103T101500Z-0042"))

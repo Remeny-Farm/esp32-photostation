@@ -13,6 +13,7 @@ import argparse
 import csv
 import datetime
 import json
+import math
 import os
 import re
 import shutil
@@ -84,6 +85,20 @@ def _need(cond, msg):
         raise ConfigError(msg)
 
 
+def _windows_overlap(start_a, end_a, start_b, end_b):
+    """Whether inclusive time windows overlap; None denotes an open endpoint."""
+    return (end_a is None or start_b is None or start_b <= end_a) and \
+        (end_b is None or start_a is None or start_a <= end_b)
+
+
+def _finite_number(value):
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    return isinstance(value, float) and math.isfinite(value)
+
+
 def load_config(path):
     try:
         with open(path, encoding="utf-8") as f:
@@ -95,35 +110,60 @@ def load_config(path):
 
 
 def validate_config(cfg):
+    _need(isinstance(cfg, dict), "config must be a JSON object")
     pkg = cfg.get("package")
     _need(isinstance(pkg, dict), "config.package must be an object")
     _need(isinstance(pkg.get("contributors"), list) and pkg["contributors"],
           "config.package.contributors must be a non-empty list")
+    for i, contributor in enumerate(pkg["contributors"]):
+        where = "config.package.contributors[%d]" % i
+        _need(isinstance(contributor, dict), where + " must be an object")
+        _need(isinstance(contributor.get("title"), str) and contributor["title"].strip(),
+              where + ".title must be a non-empty string")
     project = pkg.get("project")
-    _need(isinstance(project, dict) and project.get("title"), "config.package.project.title is required")
+    _need(isinstance(project, dict), "config.package.project must be an object")
+    _need(isinstance(project.get("title"), str) and project["title"].strip(),
+          "config.package.project.title must be a non-empty string")
     _need(project.get("samplingDesign") in (
         "simpleRandom", "systematicRandom", "clusteredRandom", "experimental", "targeted",
         "opportunistic"), "config.package.project.samplingDesign is missing or not a Camtrap DP value")
     _need(isinstance(project.get("individualAnimals"), bool),
           "config.package.project.individualAnimals must be true or false")
-    scopes = {l.get("scope") for l in (pkg.get("licenses") or []) if isinstance(l, dict)}
+    licenses = pkg.get("licenses")
+    _need(isinstance(licenses, list), "config.package.licenses must be a list")
+    scopes = set()
+    for i, license_item in enumerate(licenses):
+        where = "config.package.licenses[%d]" % i
+        _need(isinstance(license_item, dict), where + " must be an object")
+        _need(isinstance(license_item.get("name"), str) and license_item["name"].strip(),
+              where + ".name must be a non-empty string")
+        scope = license_item.get("scope")
+        _need(isinstance(scope, str) and scope in ("data", "media"),
+              where + ".scope must be data or media")
+        scopes.add(scope)
     _need({"data", "media"} <= scopes, "config.package.licenses needs one license each for scope data and media")
 
     deployments = cfg.get("deployments")
     _need(isinstance(deployments, list) and deployments, "config.deployments must be a non-empty list")
     seen = set()
     parsed = []
+    windows_by_station = {}
     for i, d in enumerate(deployments):
         where = "config.deployments[%d]" % i
         _need(isinstance(d, dict), where + " must be an object")
-        for key in ("deploymentID", "station_id", "latitude", "longitude", "deploymentStart",
-                    "deploymentEnd"):
+        for key in ("latitude", "longitude", "deploymentStart", "deploymentEnd"):
             _need(d.get(key) not in (None, ""), "%s.%s is required" % (where, key))
-        _need(d["deploymentID"] not in seen, "%s.deploymentID %r is not unique" % (where, d["deploymentID"]))
-        seen.add(d["deploymentID"])
+        deployment_id = d.get("deploymentID")
+        _need(isinstance(deployment_id, str) and deployment_id.strip(),
+              where + ".deploymentID must be a non-empty string")
+        station_id = d.get("station_id")
+        _need(isinstance(station_id, str) and station_id.strip(),
+              where + ".station_id must be a non-empty string")
+        _need(deployment_id not in seen, "%s.deploymentID %r is not unique" % (where, deployment_id))
+        seen.add(deployment_id)
         for key, lo, hi in (("latitude", -90, 90), ("longitude", -180, 180)):
             v = d[key]
-            _need(isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi,
+            _need(_finite_number(v) and lo <= v <= hi,
                   "%s.%s must be a number from %d to %d" % (where, key, lo, hi))
         try:
             start = parse_time(d["deploymentStart"], where + ".deploymentStart")
@@ -131,12 +171,30 @@ def validate_config(cfg):
         except ValueError as e:
             raise ConfigError(str(e)) from None
         _need(start <= end, where + ": deploymentEnd is before deploymentStart")
+        for previous_id, previous_start, previous_end in windows_by_station.get(station_id, []):
+            _need(not _windows_overlap(start, end, previous_start, previous_end),
+                  "%s overlaps deployment %r for station %r" % (where, previous_id, station_id))
+        windows_by_station.setdefault(station_id, []).append((deployment_id, start, end))
         parsed.append((start, end))
+        for key, lo, hi in (("cameraTilt", -90, 90), ("cameraHeading", 0, 360)):
+            value = d.get(key)
+            if value is not None:
+                _need(isinstance(value, int) and not isinstance(value, bool) and lo <= value <= hi,
+                      "%s.%s must be an integer from %d to %d" % (where, key, lo, hi))
+        value = d.get("cameraHeight")
+        if value is not None:
+            _need(_finite_number(value) and value >= 0,
+                  where + ".cameraHeight must be a non-negative number")
+        value = d.get("coordinateUncertainty")
+        if value is not None:
+            _need(isinstance(value, int) and not isinstance(value, bool) and value >= 1,
+                  where + ".coordinateUncertainty must be an integer of at least 1")
     cfg["_deployment_times"] = parsed
 
     tags = cfg.get("tags", [])
     _need(isinstance(tags, list), "config.tags must be a list")
     tag_times = []
+    windows_by_mac = {}
     for i, t in enumerate(tags):
         where = "config.tags[%d]" % i
         _need(isinstance(t, dict), where + " must be an object")
@@ -152,6 +210,10 @@ def validate_config(cfg):
         except ValueError as e:
             raise ConfigError(str(e)) from None
         _need(frm is None or to is None or frm <= to, where + ": validTo is before validFrom")
+        for previous_index, previous_from, previous_to in windows_by_mac.get(t["mac"], []):
+            _need(not _windows_overlap(frm, to, previous_from, previous_to),
+                  "%s overlaps tag mapping %d for MAC %s" % (where, previous_index, t["mac"]))
+        windows_by_mac.setdefault(t["mac"], []).append((i, frm, to))
         tag_times.append((frm, to))
     cfg["_tag_times"] = tag_times
     return cfg
@@ -359,7 +421,8 @@ def export(store, cfg, out, created=None):
     if os.path.exists(out) and os.listdir(out):
         raise ConfigError("output directory %s is not empty" % out)
     os.makedirs(out, exist_ok=True)
-    deps = deployment_rows(used)
+    configured = {d["deploymentID"]: d for d in cfg["deployments"]}
+    deps = deployment_rows(configured)
     for m in media:
         dst = os.path.join(out, m["filePath"])
         os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -369,7 +432,7 @@ def export(store, cfg, out, created=None):
     write_csv(os.path.join(out, "observations.csv"), OBSERVATION_FIELDS, observations)
     if created is None:
         created = fmt_time(datetime.datetime.now(datetime.timezone.utc))
-    pkg = build_datapackage(cfg, [used[k] for k in sorted(used)], observations, created)
+    pkg = build_datapackage(cfg, [configured[k] for k in sorted(configured)], observations, created)
     with open(os.path.join(out, "datapackage.json"), "w", encoding="utf-8") as f:
         json.dump(pkg, f, indent=2, ensure_ascii=False)
         f.write("\n")
