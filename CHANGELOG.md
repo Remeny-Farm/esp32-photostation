@@ -10,6 +10,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Clarified which design invariants the host tests cover and which also require board evidence.
+- The Camtrap DP exporter now validates config types, rejects overlapping time windows and exports
+  every configured deployment when at least one visit matches.
 
 ### Removed
 

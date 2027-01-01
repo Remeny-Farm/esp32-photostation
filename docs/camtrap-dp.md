@@ -53,10 +53,14 @@ Python standard library (3.9 or newer).
   `latitude`, `longitude`, `deploymentStart` and `deploymentEnd` are required, and times need a zone.
   Optional keys `locationID`, `locationName`, `coordinateUncertainty`, `setupBy`, `cameraModel`,
   `cameraHeight`, `cameraTilt`, `cameraHeading` and `deploymentComments` pass through.
+  `coordinateUncertainty` must be an integer of at least 1; `cameraHeight` must be a non-negative
+  number; `cameraTilt` must be an integer from -90 to 90; and `cameraHeading` must be an integer
+  from 0 to 360.
 - `tags`: the tag-to-animal mapping. `mac`, `individualID` and `scientificName` are required (Camtrap DP
   wants a scientific name on an animal observation). `validFrom` and `validTo` are optional; a tag can move to another
   animal ([protocol.md, server-side advice](protocol.md#server-side-advice)).
 
+Deployment windows for one station and tag windows for one MAC are inclusive and must not overlap.
 The exporter stops with exit code 2 and a message on an invalid config.
 
 ## Mapping
@@ -110,7 +114,9 @@ entry for an `n` wins.
 
 A visit whose clock synced in the middle is the typical mixed case: `started_at` is `null`, so it has
 media but no observation. If nothing at all matches a deployment, the exporter fails with exit code 2
-and writes no package.
+and writes no package. When at least one visit matches, every configured deployment is included in
+`deployments.csv` and contributes to the package's `spatial` and `temporal` metadata, including
+deployments with no matching visits. This preserves zero-detection deployments for occupancy analysis.
 
 ## Validation
 
